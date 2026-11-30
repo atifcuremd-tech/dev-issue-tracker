@@ -877,7 +877,8 @@ async function renderReport() {
   setHeading('Weekly report');
   $('#main').innerHTML = `
     <p class="sub">The automatic check runs every Monday morning (06:00 Pakistan time) on every issue marked Fixed or Closed. If the problem is back on the live site, the issue goes back to Open as "came back". Open and In progress issues are not checked.</p>
-    ${stale ? `<div class="warn" style="margin-bottom:16px">${run ? `The weekly check has not run since ${fmtTs(run.finished)}.` : 'The weekly check has not run yet.'} Open the Actions tab of the GitHub repository to see why, or click Run workflow there to run it now.</div>` : ''}
+    ${stale ? `<div class="warn" style="margin-bottom:16px">${run ? `The weekly check has not run since ${fmtTs(run.finished)}.` : 'The weekly check has not run yet.'} Open the Actions tab of the GitHub repository to see why${S.admin ? ', or click Run check now' : ''}.</div>` : ''}
+    ${S.admin ? `<div class="row" style="margin-bottom:16px"><button class="btn" id="runNow">Run check now</button><span class="hint" style="margin:0">Checks every Fixed and Closed issue on the live site. Takes a few minutes; this page updates when it is done.</span></div>` : ''}
     ${run ? `<div class="kpis"><div class="kpi"><strong>${fmtDay(localDay(run.finished))}</strong><span>Last run</span></div>
       <div class="kpi"><strong>${run.checked}</strong><span>Checked</span></div><div class="kpi"><strong>${run.passed}</strong><span>Passed</span></div>
       <div class="kpi"><strong>${run.failed}</strong><span>Failed</span></div><div class="kpi amber"><strong>${run.reopened}</strong><span>Reopened</span></div>
@@ -887,6 +888,19 @@ async function renderReport() {
     <div class="card"><h3>Check by hand (${manual.length})</h3><p class="hint muted">Fixed issues the automatic check cannot test. Open each one and record the result.</p>
       <details ${manual.length <= 15 ? 'open' : ''}><summary>Show the list</summary>
       ${list(manual, i => `${prioBadge(i)} <span class="muted">${i.last_check_at ? 'last checked ' + fmtDay(localDay(i.last_check_at)) : 'never checked'}</span>`)}</details></div>`;
+  if ($('#runNow')) $('#runNow').onclick = guard(async () => {
+    const b = $('#runNow'), prev = run?.id;
+    b.disabled = true; b.textContent = 'Check running…';
+    try { await rpc('start_check'); } catch (e) { b.disabled = false; b.textContent = 'Run check now'; throw e; }
+    toast('Check started.');
+    // ponytail: polls every 20 s for 15 min; fine for a button pressed a few times a week
+    for (let t = 0; t < 45; t++) {
+      await new Promise(r => setTimeout(r, 20000));
+      const [last] = await rows(sb.from('check_runs').select('id').order('finished', { ascending: false }).limit(1));
+      if (last && last.id !== prev) { toast('Check finished.'); if (location.hash === '#/report') await route(); return; }
+    }
+    toast('The check has not finished after 15 minutes. Open the Actions tab of the GitHub repository to see why.', true);
+  });
 }
 
 // ---------- settings (owner) ----------

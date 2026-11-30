@@ -2,8 +2,10 @@ name: Weekly check
 
 on:
   schedule:
-    - cron: '0 1 * * 1'   # Mondays 01:00 UTC = 06:00 Pakistan time
-  workflow_dispatch:      # "Run workflow" button on the Actions page
+    - cron: '23 3 * * 1'  # backup only, GitHub starts it hours late. Supabase starts the real run Mondays 06:00 PKT (update-9-start-check.sql); run.js skips this one if that ran
+  workflow_dispatch:      # what Supabase calls, and the "Run workflow" button on the Actions page
+
+concurrency: weekly-check   # a second start waits for the running check instead of running alongside it
 
 permissions:
   contents: write         # to commit last-run.txt, which keeps GitHub from switching the schedule off after 60 quiet days

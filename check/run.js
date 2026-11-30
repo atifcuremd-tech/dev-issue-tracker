@@ -23,6 +23,11 @@ async function api(path, body) {
 
 (async () => {
   const started = new Date().toISOString();
+  // GitHub's schedule is only a late backup now: Supabase starts the real run at 06:00 PKT. Skip if that already ran.
+  if (process.env.GITHUB_EVENT_NAME === 'schedule') {
+    const [last] = await api('check_runs?select=finished&order=finished.desc&limit=1');
+    if (last && Date.now() - new Date(last.finished) < 20 * 3600e3) return console.log(`Already ran at ${last.finished}. Nothing to do.`);
+  }
   // Only fixes are rechecked: Fixed and Closed issues. Open and In progress are still being worked on.
   const all = await api('issues?select=id,title,pages,status,check_type,check_config,audit&status=in.(Fixed,Closed)&order=id');
   const issues = all.filter(i => i.check_type !== 'manual' || C.autoProblem(i));   // audit issues are checked automatically
