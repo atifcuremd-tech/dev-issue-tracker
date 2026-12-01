@@ -29,7 +29,8 @@ async function api(path, body) {
     if (last && Date.now() - new Date(last.finished) < 20 * 3600e3) return console.log(`Already ran at ${last.finished}. Nothing to do.`);
   }
   // Only fixes are rechecked: Fixed and Closed issues. Open and In progress are still being worked on.
-  const all = await api('issues?select=id,title,pages,status,check_type,check_config,audit&status=in.(Fixed,Closed)&order=id');
+  // site: an audit file on another domain is looked for on its own site's pages (needs update-11-sites.sql).
+  const all = await api('issues?select=id,site,title,pages,status,check_type,check_config,audit&status=in.(Fixed,Closed)&order=id');
   const issues = all.filter(i => i.check_type !== 'manual' || C.autoProblem(i));   // audit issues are checked automatically
   console.log(`Checking ${issues.length} issues`);
   const fetchFn = C.makeFetcher();

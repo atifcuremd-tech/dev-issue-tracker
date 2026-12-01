@@ -67,6 +67,17 @@
   .navind { position: absolute; top: 0; left: 0; z-index: 0; border-radius: 12px; background: var(--blue); box-shadow: 0 8px 18px rgba(7,8,25,.3); pointer-events: none; opacity: 0;
     transition: transform .38s cubic-bezier(.3,.8,.25,1), height .38s, width .38s, opacity .2s; }
   html.navmoving .navind { transition: none; }
+  /* site switch: one website at a time; the icon strip shows short names stacked */
+  .sites { display: flex; gap: 4px; padding: 4px; margin: 0 0 14px; border-radius: 12px; background: rgba(255,255,255,.06); }
+  .sites button { flex: 1; min-width: 0; border: 0; border-radius: 9px; padding: 7px 6px; background: none; color: var(--side-text); font-size: 13.5px; font-weight: 700; white-space: nowrap; transition: background .2s, color .2s; }
+  .sites button:hover { color: #fff; background: var(--side-hover); }
+  .sites button.on { background: #fff; color: var(--side); }
+  .sites .short { display: none; }
+  html.navcollapsed .sites { flex-direction: column; }
+  html.navcollapsed .sites .full { display: none; } html.navcollapsed .sites .short { display: inline; }
+  .sitechip { flex-shrink: 0; font-size: 13px; font-weight: 700; color: var(--blue); background: var(--blue-tint); border-radius: 30px; padding: 3px 11px; white-space: nowrap; }
+  html[data-theme=dark] .sitechip { color: #CFE5FA; }
+  body.signedout #siteChip { display: none; }
   html.navcollapsed .brand, html.navcollapsed #side .item .lbl, html.navcollapsed #side .item .n, html.navcollapsed #side .item .who { opacity: 0; }
   html.navcollapsed #side .sec, html.navcollapsed #side .item.tab { display: none; }
 
@@ -197,6 +208,8 @@
     html.navcollapsed #side .item.tab { display: flex; }
     html.navcollapsed #side .item .lbl, html.navcollapsed #side .item .n, html.navcollapsed #side .item .who { opacity: 1; }
     #side .item .lbl { overflow: visible; }
+    .sites, html.navcollapsed .sites { flex-direction: row; flex-shrink: 0; margin: 0 4px 0 0; }
+    html.navcollapsed .sites .full { display: inline; } html.navcollapsed .sites .short { display: none; }
   }
   @media (max-width: 760px) {
     .main { padding: 16px; }
@@ -217,7 +230,7 @@
     <div class="top">
       <div class="row">
         <div class="histbtns"><button type="button" class="iconbtn" id="backBtn" aria-label="Back" title="Back (Alt+Left)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg></button><button type="button" class="iconbtn" id="fwdBtn" aria-label="Forward" title="Forward (Alt+Right)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>
-        <h1 id="heading">Dev Issue Tracker</h1>
+        <h1 id="heading">Dev Issue Tracker</h1><span class="sitechip" id="siteChip" hidden></span>
       </div>
       <div class="row"><button type="button" class="iconbtn" id="themeBtn" aria-label="Switch dark mode" title="Dark mode">&#9790;</button><span id="who"></span></div>
     </div>
@@ -249,8 +262,28 @@ async function rpc(fn, args) { const { data, error } = await sb.rpc(fn, args); i
 async function rows(q) { const { data, error } = await q; if (error) throw new Error(error.message); return data; }
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
 
+// ---------- sites ----------
+// The websites this tracker covers (listed in check/checks.js). Every tab and issue belongs to one site, and the switch
+// at the top of the sidebar shows one site at a time. A page address on another site's domain needs a confirm.
+const SITES = Checks.SITES;
+const hostOf = u => ((String(u).match(/^https?:\/\/([^/?#:]+)/i) || [])[1] || '').toLowerCase();
+const siteOfUrl = u => { const h = hostOf(u); return Object.keys(SITES).find(s => h === SITES[s].host || h.endsWith('.' + SITES[s].host)) || ''; };
+const otherSite = pages => pages.filter(p => (siteOfUrl(p) || S.site) !== S.site);   // addresses that belong to the other site
+const otherSiteOk = (pages, what) => {
+  const bad = otherSite(pages); if (!bad.length) return true;
+  const sites = [...new Set(bad.map(siteOfUrl))].join(' and ');
+  return confirm(`${what} ${bad.length === 1 ? 'has 1 address' : `has ${bad.length} addresses`} on ${sites}, but you are adding to ${S.site}:\n\n${bad.slice(0, 5).join('\n')}${bad.length > 5 ? `\nand ${bad.length - 5} more` : ''}\n\nOK only if ${bad.length === 1 ? 'it belongs' : 'they belong'} to ${S.site} (for example a file a ${S.site} page uses). Otherwise press Cancel and switch site in the sidebar.`);
+};
+const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+
 // ---------- state ----------
-let S = { admin: false, members: [], issues: [], lastRun: null };
+let S = { admin: false, members: [], issues: [], lastRun: null, site: SITES[store.get('dit_site')] ? store.get('dit_site') : 'CureMD' };
+function setSite(s) { if (SITES[s] && s !== S.site) { S.site = s; store.set('dit_site', s); } }
+// Every view reads S.issues and S.cats, so narrowing them here keeps every list, count and report to one site.
+function applySite() {
+  S.issues = S.allIssues.filter(i => i.site === S.site);
+  S.cats = S.allCats.filter(c => c.site === S.site).map(c => c.name).sort(natural);
+}
 const me = () => S.admin ? 'Owner' : store.get('dit_me');
 const activeNames = () => S.members.filter(m => m.active).map(m => m.name);
 const STATUSES = ['Open', 'In progress', 'Fixed', 'Closed'];
@@ -313,10 +346,10 @@ async function loadAll() {
     rows(sb.from('dev_members').select('*').order('name')),
     rows(sb.from('issues').select('*')),
     rows(sb.from('check_runs').select('*').order('finished', { ascending: false }).limit(1)),
-    rows(sb.from('categories').select('name')),
+    rows(sb.from('categories').select('name,site')),
   ]);
-  const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true });
-  Object.assign(S, { members, issues, lastRun: runs[0] || null, cats: cats.map(c => c.name).sort(natural) });
+  Object.assign(S, { members, allIssues: issues, lastRun: runs[0] || null, allCats: cats });
+  applySite();
 }
 
 // ---------- shell ----------
@@ -327,9 +360,10 @@ function renderHeader(signedIn) {
   $('#who').innerHTML = signedIn ? `<span class="whoami">Signed in as <b>${esc(me())}</b></span> <button type="button" class="btn ghost small" id="signOut" title="Signed in as ${esc(me())}">Sign out</button>${S.admin ? ' <a class="btn small" href="#/new">+ Add issue</a>' : ''}` : '';
 }
 
-// The tab is part of the address (#/issues/<tab>), so Back and Forward step through tabs as well as pages.
-// A plain #/issues (links, first visit) shows the remembered tab and is rewritten to carry it.
-const listHash = c => '#/issues/' + encodeURIComponent(c);
+// The site and tab are part of the address (#/issues/<site>/<tab>), so Back and Forward step through tabs and sites as well as pages.
+// A plain #/issues (links, first visit) shows the remembered site and tab and is rewritten to carry them.
+const listHash = c => '#/issues/' + encodeURIComponent(S.site) + '/' + encodeURIComponent(c);
+const decode = s => { try { return decodeURIComponent(s); } catch { return ''; } };
 let lastView = null;
 async function route() {
   const { data: { session } } = await sb.auth.getSession();
@@ -338,13 +372,19 @@ async function route() {
   const [, view, id] = location.hash.split('/');
   const v = view || 'issues';
   if (v === 'issues') {
-    const m = location.hash.match(/^#\/issues\/(.*)$/);
-    if (m) { try { listCat = decodeURIComponent(m[1]); } catch { listCat = ''; } store.set('dit_cat', listCat); }
+    const m = location.hash.match(/^#\/issues\/([^/]*)\/(.*)$/);
+    if (m && SITES[decode(m[1])]) { setSite(decode(m[1])); listCat = decode(m[2]); store.set('dit_cat', listCat); }
     else history.replaceState(history.state, '', listHash(listCat));
   }
-  const sameList = lastView === 'issues' && v === 'issues';   // only the tab changed: no need to fetch again
+  const sameList = lastView === 'issues' && v === 'issues';   // only the tab or site changed: no need to fetch again
   lastView = null;   // set again only once the data is in, so a failed load is retried on the next click
   if (!sameList) try { await loadAll(); } catch (e) { $('#main').innerHTML = `<div class="card">Could not load: ${esc(e.message)}</div>`; return; }
+  if (view === 'issue' || view === 'edit') {   // an issue link (emails too) opens on its own site
+    const it = S.allIssues.find(x => x.id === +id);
+    if (it && it.site !== S.site) { setSite(it.site); listCat = ''; store.set('dit_cat', ''); }
+  }
+  applySite();
+  $('#siteChip').textContent = S.site; $('#siteChip').hidden = view === 'settings';
   if (!S.admin && !activeNames().includes(me())) { renderHeader(false); return renderPickName(); }
   if (['new', 'edit', 'settings', 'import'].includes(view) && !S.admin) { history.replaceState(history.state, '', '#/issues'); return route(); }
   lastView = v;
@@ -482,7 +522,9 @@ function renderSide(view) {
   const onList = view === 'issues' || view === 'issue';
   const item = (c, icon, extra = '', cls = '') => `<button class="item ${cls} ${onList && c === listCat ? 'on' : ''}" data-cat="${esc(c)}" title="${esc(catLabel(c))}"><span class="ic" aria-hidden="true">${icon}</span><span class="txt"><span class="lbl">${esc(catLabel(c))}</span>${extra}</span><span class="n">${S.issues.filter(i => notClosed(i) && inCat(i, c)).length}</span></button>`;
   const page = (h, icon, label) => `<button class="item ${'#/' + view === h ? 'on' : ''}" data-go="${h}" title="${label}"><span class="ic" aria-hidden="true">${icon}</span><span class="lbl">${label}</span></button>`;
-  let h = item('', '&#9672;') + item(V_CB, '&#8634;') + (S.admin ? item(V_UNASG, '&#9675;') : item(V_MINE, '&#9673;'));
+  let h = `<div class="sites" role="group" aria-label="Website">${Object.entries(SITES).map(([s, d]) =>
+    `<button type="button" class="${s === S.site ? 'on' : ''}" data-site="${esc(s)}" aria-pressed="${s === S.site}" title="${esc(s)}"><span class="full">${esc(s)}</span><span class="short">${d.short}</span></button>`).join('')}</div>`;
+  h += item('', '&#9672;') + item(V_CB, '&#8634;') + (S.admin ? item(V_UNASG, '&#9675;') : item(V_MINE, '&#9673;'));
   h += page('#/report', '&#9637;', 'Weekly report') + (S.admin ? page('#/settings', '&#9881;', 'Settings') : '');
   h += `<div class="sec">Tabs</div>` + visibleCats().map(c => {
     if (!S.admin) return item(c, '&#9656;', '', 'tab');
@@ -495,11 +537,17 @@ function renderSide(view) {
   $('#sidenav').innerHTML = h;
   $('#sidenav').querySelectorAll('[data-cat]').forEach(b => b.onclick = () => pickCat(b.dataset.cat));
   $('#sidenav').querySelectorAll('[data-go]').forEach(b => b.onclick = () => { location.hash = b.dataset.go; });
+  // Switching site opens its All issues; the weekly report and settings stay where they are.
+  $('#sidenav').querySelectorAll('[data-site]').forEach(b => b.onclick = () => {
+    if (b.dataset.site === S.site) return;
+    setSite(b.dataset.site); listCat = ''; store.set('dit_cat', '');
+    if (view === 'report' || view === 'settings') route(); else location.hash = listHash('');
+  });
   moveInd();
   if ($('#newCat')) $('#newCat').onclick = guard(async () => {
-    const name = (prompt('Name for the new tab') || '').trim(); if (!name) return;
+    const name = (prompt(`Name for the new ${S.site} tab`) || '').trim(); if (!name) return;
     if (name.length > 60) throw new Error('Keep tab names to 60 characters or fewer.');
-    await rpc('add_category', { p_name: name }); await loadAll();
+    await rpc('add_category', { p_name: name, p_site: S.site }); await loadAll();
     toast('Tab added. Click Import to fill it.'); pickCat(name);
   });
 }
@@ -575,14 +623,14 @@ function renderList() {
   if ($('#stGo')) $('#stGo').onclick = guard(async () => {
     const st = $('#stTab').value, cat = listCat;
     if (!confirm(`Set ${S.admin ? 'every issue' : 'every issue that is not closed'} in ${cat} to "${st}"? (${plural(bulk.length, 'issue', 'issues')})`)) return;
-    const before = rowSigs(), n = await rpc('set_status_category', { p_category: cat, p_status: st, p_actor: me() });
+    const before = rowSigs(), n = await rpc('set_status_category', { p_site: S.site, p_category: cat, p_status: st, p_actor: me() });
     await loadAll(); renderList(); renderSide('issues'); flashRows(before);
     toast(n ? `${cat}: ${n} issue${n === 1 ? '' : 's'} set to ${st}.` : `Nothing changed: those issues were already ${st}.`);
   });
   if ($('#asgGo')) $('#asgGo').onclick = guard(async () => {
     const v = $('#asgTab').value, cat = listCat;
     if (!v && !confirm(`Unassign ${cat}? Dev will no longer see its issues.`)) return;
-    const before = rowSigs(), n = await rpc('assign_category', { p_category: cat, p_assigned: v !== '', p_person: v && v !== TEAM ? v : null });
+    const before = rowSigs(), n = await rpc('assign_category', { p_site: S.site, p_category: cat, p_assigned: v !== '', p_person: v && v !== TEAM ? v : null });
     await loadAll(); renderList(); renderSide('issues'); flashRows(before);
     toast(n ? `${cat}: ${n} issue${n === 1 ? '' : 's'} ${v === '' ? 'unassigned' : 'assigned to ' + (v === TEAM ? 'the whole dev team' : v)}.` : 'Nothing changed: already assigned that way.');
   });
@@ -607,6 +655,7 @@ async function renderIssue(id) {
     <div class="card"><dl class="grid2">
       <dt>${i.audit ? 'Fix for this item' : 'Description'}</dt><dd style="white-space:pre-wrap${/^\s*</.test(i.description) ? ';font:13px/1.5 Consolas,monospace' : ''}">${esc(i.description) || '<span class="muted">None</span>'}</dd>
       <dt>Pages</dt><dd>${i.pages.map(p => `<div><a href="${esc(p)}" target="_blank" rel="noopener">${esc(p)}</a></div>`).join('') || '<span class="muted">None</span>'}</dd>
+      <dt>Site</dt><dd>${esc(i.site)}</dd>
       <dt>Tab</dt><dd>${esc(i.category || 'None')}</dd>
       <dt>Assigned to</dt><dd>${esc(assignLabel(i))}${!i.assigned && S.admin ? ' <span class="muted">(hidden from dev)</span>' : ''}</dd>
       <dt>Last fixed</dt><dd>${i.last_fixed ? fmtTs(i.last_fixed) : '<span class="muted">Never</span>'}</dd>
@@ -687,9 +736,10 @@ function renderForm(id) {
   $('#main').innerHTML = `<p><a href="${i ? '#/issue/' + i.id : '#/issues'}">Back</a></p>
     <p class="sub">${i ? 'Changes are recorded in the history.' : 'Record what dev has been asked to fix.'}</p>
     <form class="card form" id="f" novalidate>
+      <span class="l">Site</span><div><b style="display:block;padding-top:8px">${esc(S.site)}</b><p class="hint">${i ? 'An issue stays on its site.' : 'To add it to the other site, switch site in the sidebar first.'}</p></div>
       <label class="l" for="title">Title</label><input type="text" id="title" maxlength="200" required value="${esc(i?.title)}" placeholder="Header and footer links redirect">
       <label class="l" for="desc">Description</label><div><textarea id="desc" maxlength="5000" placeholder="What is wrong, and what fixed looks like">${esc(i?.description)}</textarea></div>
-      <label class="l" for="pages">Pages</label><div><textarea id="pages" placeholder="https://www.curemd.com/">${esc((i?.pages || []).join('\n'))}</textarea><p class="hint">One full address per line. The check runs on every page listed.</p></div>
+      <label class="l" for="pages">Pages</label><div><textarea id="pages" placeholder="${SITES[S.site].home}">${esc((i?.pages || []).join('\n'))}</textarea><p class="hint">One full address per line. The check runs on every page listed.</p></div>
       <label class="l" for="asked">Date asked dev</label><div><input type="date" id="asked" value="${esc(i?.date_asked || today())}" max="${today()}" required><p class="hint">Use the real date you first asked, even if it was months ago.</p></div>
       <label class="l" for="cat">Tab</label><div><input type="text" id="cat" list="catList" maxlength="60" value="${esc(tabNow)}" placeholder="Pick a tab or type a new name">
         <datalist id="catList">${S.cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist></div>
@@ -708,7 +758,7 @@ function renderForm(id) {
       <p class="hint">Every link to the same site in these areas must answer 200 directly. Links to other sites are ignored.</p>
       <label for="exempt"><b>Exempt links</b> (optional, one per line)</label><textarea id="exempt" placeholder="Links that redirect on purpose, such as a login link">${esc((c.exempt || []).join('\n'))}</textarea>`,
     response: () => `<div class="row"><select id="expect">${opt('200', c.expect || '200', 'Must answer 200 (no redirect)')}${opt('redirect', c.expect, 'Must redirect in one hop to')}${opt('gone', c.expect, 'Must answer 404 or 410 (removed)')}</select>
-      <input type="text" id="target" placeholder="https://www.curemd.com/new-address" value="${esc(c.target)}" style="flex:1"></div><p class="hint">Applies to each address in Pages.</p>`,
+      <input type="text" id="target" placeholder="${SITES[S.site].home}new-address" value="${esc(c.target)}" style="flex:1"></div><p class="hint">Applies to each address in Pages.</p>`,
     text: () => `<div class="row"><select id="mode">${opt('absent', c.mode || 'absent', 'Must not contain')}${opt('contains', c.mode, 'Must contain')}</select>
       <input type="text" id="text" placeholder="Text, for example 25 years" value="${esc(c.text)}" style="flex:1"></div><p class="hint">Looks at the visible text of the page, not case sensitive.</p>`,
     meta: () => `<div class="row"><select id="field">${opt('title', c.field || 'title', 'Page title')}${opt('description', c.field, 'Meta description')}</select>
@@ -731,6 +781,7 @@ function renderForm(id) {
     if (bad) throw new Error(`Not a full web address: ${bad}. Start it with https://`);
     if (!$('#asked').value) throw new Error('Pick the date you asked dev.');
     if (ct !== 'manual' && !pages.length) throw new Error('Add at least one page for the check to look at.');
+    if (!otherSiteOk(pages.filter(p => !i?.pages.includes(p)), 'Pages')) return;   // only addresses new in this save
     const cfg = {};
     if (ct === 'links') {
       cfg.areas = [...document.querySelectorAll('[name=area]:checked')].map(x => x.value);
@@ -744,7 +795,7 @@ function renderForm(id) {
     } else if (ct === 'meta') {
       cfg.field = $('#field').value; cfg.match = $('#match').value; cfg.expected = $('#expected').value.trim(); if (!cfg.expected) throw new Error('Add the expected text.');
     }
-    const p = { title: $('#title').value.trim(), description: $('#desc').value.trim(), pages, date_asked: $('#asked').value, assigned: $('#asg').value !== '', assigned_to: $('#asg').value === TEAM ? '' : $('#asg').value, priority: $('#pri').value, category: $('#cat').value.trim(), check_type: ct, check_config: cfg };
+    const p = { title: $('#title').value.trim(), description: $('#desc').value.trim(), pages, date_asked: $('#asked').value, assigned: $('#asg').value !== '', assigned_to: $('#asg').value === TEAM ? '' : $('#asg').value, priority: $('#pri').value, category: $('#cat').value.trim(), site: S.site, check_type: ct, check_config: cfg };
     if (i) { await rpc('edit_issue', { p_id: i.id, p }); toast('Saved'); location.hash = '#/issue/' + i.id; }
     else { const newId = await rpc('add_issue', { p }); toast('Issue added'); location.hash = '#/issue/' + newId; }
   });
@@ -796,7 +847,7 @@ function parseSheet(R, sheet, file, summary) {
     const where = (cUrl >= 0 && r[cUrl]) || (cWhere >= 0 && r[cWhere]) || '';
     const problem = cProb >= 0 ? r[cProb] : '';
     if (!where && !problem) return;
-    const short = where.replace(/^https?:\/\/(www\.)?curemd\.com/i, '') || where;
+    const short = where.replace(new RegExp('^https?://(www\\.)?' + SITES[S.site].host.replace(/\./g, '\\.'), 'i'), '') || where;
     let title = [ref, problem, short].filter(Boolean).join(' · ');
     if (title.length > 200) title = title.slice(0, 197) + '...';
     items.push({
@@ -833,18 +884,21 @@ function renderImportOptions(sheet) {
   const defaultOn = p => hc.length ? hc.includes(p) : true;
   const tabName = S.cats.includes(sheet) ? sheet : (listCat && !listCat.startsWith('@@') ? listCat : sheet);
   $('#imp').innerHTML = `<div class="card form">
+      <span class="l">Site</span><div><b style="display:block;padding-top:8px">${esc(S.site)}</b><p class="hint">To import into the other site, switch site in the sidebar first.</p></div>
       <label class="l" for="sheet">2. Sheet</label><select id="sheet">${Object.entries(IMP.sheets).map(([n, its]) => `<option value="${esc(n)}" ${n === sheet ? 'selected' : ''}>${esc(n)} (${its.length} rows)</option>`).join('')}</select>
       <label class="l" for="itab">3. Into tab</label><div><input type="text" id="itab" list="catList2" maxlength="60" value="${esc(tabName)}">
         <datalist id="catList2">${S.cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
         <p class="hint">Pick an existing tab or type a new name. Rows already open in that tab are skipped, so importing the same sheet again is safe. Imported issues start as not assigned; use Assign tab to hand them to dev.</p></div>
       <span class="l">4. Priorities</span><div class="row">${pris.map(p => `<label><input type="checkbox" name="ipri" value="${esc(p)}" ${defaultOn(p) ? 'checked' : ''}> ${esc(p)} (${all.filter(i => (PRIORITIES.includes(i.priority) ? i.priority : '(none)') === p).length})</label>`).join(' ')}</div>
       <label class="l" for="idate">5. Date asked dev</label><input type="date" id="idate" value="${today()}" max="${today()}">
-      <span></span><div><p id="icount" style="margin:0 0 8px"></p><button class="btn" id="go">Import</button></div>
+      <span></span><div><div id="iwarn" class="warn" style="margin:0 0 8px" hidden></div><p id="icount" style="margin:0 0 8px"></p><button class="btn" id="go">Import</button></div>
     </div><div class="card"><h3>Preview</h3><div id="iprev"></div></div>`;
   const chosen = () => { const on = [...document.querySelectorAll('[name=ipri]:checked')].map(x => x.value); return all.filter(i => on.includes(PRIORITIES.includes(i.priority) ? i.priority : '(none)')); };
   const refresh = () => {
-    const c = chosen();
-    $('#icount').innerHTML = `<b>${c.length}</b> of ${all.length} rows will be imported into <b>${esc($('#itab').value.trim() || '(no tab)')}</b>.`;
+    const c = chosen(), bad = otherSite(c.flatMap(i => i.pages));
+    $('#iwarn').hidden = !bad.length;
+    $('#iwarn').textContent = `${bad.length} of these addresses ${bad.length === 1 ? 'is' : 'are'} on ${[...new Set(bad.map(siteOfUrl))].join(' and ')}, not ${S.site}. If this file is for the other site, switch site in the sidebar before importing.`;
+    $('#icount').innerHTML = `<b>${c.length}</b> of ${all.length} rows will be imported into <b>${esc(S.site)}</b>, tab <b>${esc($('#itab').value.trim() || '(no tab)')}</b>.`;
     $('#iprev').innerHTML = c.length ? `<div class="tablewrap"><table style="min-width:0"><thead><tr><th>Issue</th><th>Priority</th><th>Fix</th></tr></thead><tbody>${c.slice(0, 8).map(i =>
       `<tr><td>${esc(i.title)}</td><td>${prioBadge(i)}</td><td style="white-space:pre-wrap">${esc(i.description.slice(0, 160))}</td></tr>`).join('')}</tbody></table></div>${c.length > 8 ? `<p class="muted">and ${c.length - 8} more</p>` : ''}` : '<p class="muted">Nothing selected.</p>';
   };
@@ -854,11 +908,12 @@ function renderImportOptions(sheet) {
     const items = chosen(), cat = $('#itab').value.trim();
     if (!cat) throw new Error('Type a tab name.');
     if (!items.length) throw new Error('Tick at least one priority.');
+    if (!otherSiteOk(items.flatMap(i => i.pages), 'This import')) return;
     $('#go').disabled = true; let added = 0, skipped = 0;
     try {
       for (let k = 0; k < items.length; k += 200) {
         $('#go').textContent = `Importing ${Math.min(k + 200, items.length)} of ${items.length}...`;
-        const r = await rpc('import_issues', { p_category: cat, p_date: $('#idate').value || today(), p_file: IMP.file, p_items: items.slice(k, k + 200) });
+        const r = await rpc('import_issues', { p_site: S.site, p_category: cat, p_date: $('#idate').value || today(), p_file: IMP.file, p_items: items.slice(k, k + 200) });
         added += r.added; skipped += r.skipped;
       }
     } finally { $('#go').disabled = false; $('#go').textContent = 'Import'; }
@@ -877,16 +932,19 @@ async function renderReport() {
   const couldNot = fixes.filter(i => ctype(i) !== 'manual' && i.last_check_result === 'error');
   const manual = sortIssues(is.filter(i => i.status === 'Fixed' && ctype(i) === 'manual'));
   const stale = !run || Date.now() - new Date(run.finished) > 8 * 864e5;
+  // One run covers both sites; the numbers here count this site's issues that the run stamped.
+  const ran = run ? S.issues.filter(i => i.last_check_at && new Date(i.last_check_at) >= new Date(run.started) && new Date(i.last_check_at) <= new Date(run.finished)) : [];
+  const nRes = r => ran.filter(i => i.last_check_result === r).length;
   const list = (arr, extra = () => '') => arr.length ? `<ul>${arr.map(i => `<li><a href="#/issue/${i.id}">#${i.id} ${esc(i.title)}</a> ${statusBadge(i)} ${extra(i)}</li>`).join('')}</ul>` : '<p class="muted">None.</p>';
   setHeading('Weekly report');
   $('#main').innerHTML = `
-    <p class="sub">The automatic check runs every Monday morning (06:00 Pakistan time) on every issue marked Fixed or Closed. If the problem is back on the live site, the issue goes back to Open as "came back". Open and In progress issues are not checked.</p>
+    <p class="sub">The automatic check runs every Monday morning (06:00 Pakistan time) on every issue marked Fixed or Closed, on both sites. If the problem is back on the live site, the issue goes back to Open as "came back". Open and In progress issues are not checked. Everything below is for ${esc(S.site)}.</p>
     ${stale ? `<div class="warn" style="margin-bottom:16px">${run ? `The weekly check has not run since ${fmtTs(run.finished)}.` : 'The weekly check has not run yet.'} Open the Actions tab of the GitHub repository to see why${S.admin ? ', or click Run check now' : ''}.</div>` : ''}
     ${S.admin ? `<div class="row" style="margin-bottom:16px"><button class="btn" id="runNow">Run check now</button><span class="hint" style="margin:0">Checks every Fixed and Closed issue on the live site. Takes a few minutes; this page updates when it is done.</span></div>` : ''}
     ${run ? `<div class="kpis"><div class="kpi"><strong>${fmtDay(localDay(run.finished))}</strong><span>Last run</span></div>
-      <div class="kpi"><strong>${run.checked}</strong><span>Checked</span></div><div class="kpi"><strong>${run.passed}</strong><span>Passed</span></div>
-      <div class="kpi"><strong>${run.failed}</strong><span>Failed</span></div><div class="kpi amber"><strong>${run.reopened}</strong><span>Reopened</span></div>
-      <div class="kpi"><strong>${run.errors}</strong><span>Could not check</span></div></div>` : ''}
+      <div class="kpi"><strong>${ran.length}</strong><span>Checked</span></div><div class="kpi"><strong>${nRes('pass')}</strong><span>Passed</span></div>
+      <div class="kpi"><strong>${nRes('fail')}</strong><span>Failed</span></div><div class="kpi amber"><strong>${reopened.length}</strong><span>Reopened</span></div>
+      <div class="kpi"><strong>${nRes('error')}</strong><span>Could not check</span></div></div>` : ''}
     <div class="card"><h3>Came back in the last run</h3><p class="hint muted">Dev had fixed these. They are broken again.</p>${list(reopened, i => `<span class="muted">came back ${i.times_came_back} time${i.times_came_back === 1 ? '' : 's'}</span>`)}</div>
     <div class="card"><h3>Could not check</h3><p class="hint muted">The site did not answer properly, so nothing was changed.</p>${list(couldNot)}</div>
     <div class="card"><h3>Check by hand (${manual.length})</h3><p class="hint muted">Fixed issues the automatic check cannot test. Open each one and record the result.</p>
