@@ -139,6 +139,8 @@
   .b-Fixed { color: var(--ok); background: var(--ok-bg); } .b-Closed { color: var(--muted); background: transparent; border: 1px solid var(--line); }
   .b-human { color: var(--text); background: transparent; border: 1px dashed var(--muted); font-size: 12px; margin-left: 6px; vertical-align: 1px; }
   .b-cameback { color: var(--amber-text); background: var(--amber-bg); border: 1px solid var(--amber); }
+  .b-note { color: var(--blue); background: var(--blue-tint); border: 1px solid var(--blue); font-size: 12px; margin-left: 6px; vertical-align: 1px; } .b-note.new { color: #fff; background: var(--blue); }
+  .card.instr { border-left: 5px solid var(--blue); } .card.instr .tl { margin-top: 8px; }
   .b-pass { color: var(--ok); background: var(--ok-bg); } .b-fail { color: var(--bad); background: var(--bad-bg); } .b-error { color: var(--muted); background: var(--grey-bg); }
   .p-Critical { color: #fff; background: var(--crit); } .p-High { color: #fff; background: var(--blue); }
   .p-Medium { color: var(--ip); background: var(--blue-tint); } .p-Low { color: var(--muted); background: var(--grey-bg); }
@@ -352,6 +354,15 @@ function progressBar(is) {
     <div class="bar" role="progressbar" aria-label="Issues fixed or closed in this tab" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">${parts.slice(0, 3)
       .map(([s, k]) => k ? `<i class="s-${s.replace(/\s/g, '')}" style="width:${k / t * 100}%" title="${s}: ${k}"></i>` : '').join('')}</div></div>`;
 }
+// Instructions = the owner's notes on an issue (file removals left out). "New" until dev opens the issue on this computer.
+const isInstr = e => e.kind === 'note' && e.actor === 'Owner' && !/^Removed file:/.test(e.detail);
+const seenMap = () => { try { return JSON.parse(store.get('dit_seen') || '{}'); } catch { return {}; } };
+function markSeen(id) { const m = seenMap(); if (S.instr[id] && m[id] !== S.instr[id]) { m[id] = S.instr[id]; store.set('dit_seen', JSON.stringify(m)); } }
+function noteBadge(i) {
+  const last = S.instr[i.id]; if (!last) return '';
+  const fresh = !S.admin && (seenMap()[i.id] || '') < last;
+  return ` <span class="badge b-note${fresh ? ' new' : ''}" title="${fresh ? 'The SEO team added a note you have not opened yet' : 'The SEO team left notes or instructions on this issue'}">${fresh ? 'New instructions' : 'Instructions'}</span>`;
+}
 const resultBadge = i => i.last_check_result ? `<span class="badge b-${i.last_check_result}">${RESULT[i.last_check_result]}</span> <span class="muted">${fmtDay(localDay(i.last_check_at))}</span>` : '<span class="muted">Not checked yet</span>';
 
 function describeCheck(i) {
@@ -377,13 +388,17 @@ const sortIssues = list => [...list].sort((a, b) =>
 
 // ---------- data ----------
 async function loadAll() {
-  const [members, issues, runs, cats] = await Promise.all([
+  const [members, issues, runs, cats, notes] = await Promise.all([
     rows(sb.from('dev_members').select('*').order('name')),
     rows(sb.from('issues').select('*')),
     rows(sb.from('check_runs').select('*').order('finished', { ascending: false }).limit(1)),
     rows(sb.from('categories').select('name,site')),
+    // ponytail: newest 1000 owner notes only (Supabase row cap); page through if owner notes ever pass that
+    rows(sb.from('issue_events').select('issue_id,at,kind,actor,detail').eq('kind', 'note').eq('actor', 'Owner').order('at', { ascending: false }).limit(1000)),
   ]);
-  Object.assign(S, { members, allIssues: issues, lastRun: runs[0] || null, allCats: cats });
+  const instr = {};
+  for (const e of notes) if (isInstr(e) && !instr[e.issue_id]) instr[e.issue_id] = e.at;   // newest first, so the first one is the latest
+  Object.assign(S, { members, allIssues: issues, lastRun: runs[0] || null, allCats: cats, instr });
   applySite();
 }
 
@@ -635,7 +650,7 @@ function renderList() {
       <span class="muted">${shown.length} shown</span></div>
     <div class="tablewrap"><table><thead><tr><th>#</th><th>Issue</th><th>Priority</th><th>Status</th><th>Asked dev</th><th>Came back</th><th>Last fixed</th><th>Last check</th><th>Assigned</th></tr></thead>
     <tbody>${shown.map(i => `<tr data-id="${i.id}" class="${i.came_back && RANK[i.status] === 1 ? 'cb' : ''}">
-      <td class="n">${i.id}</td><td><a href="#/issue/${i.id}">${esc(i.title)}</a>${humanBadge(i)}${i.pages[0] ? `<div class="muted" style="font-size:13px">${esc(i.pages[0])}${i.pages.length > 1 ? ` and ${i.pages.length - 1} more` : ''}</div>` : ''}</td>
+      <td class="n">${i.id}</td><td><a href="#/issue/${i.id}">${esc(i.title)}</a>${humanBadge(i)}${noteBadge(i)}${i.pages[0] ? `<div class="muted" style="font-size:13px">${esc(i.pages[0])}${i.pages.length > 1 ? ` and ${i.pages.length - 1} more` : ''}</div>` : ''}</td>
       <td>${S.admin ? `<select class="inl psel p-${i.priority || 'none'}" data-id="${i.id}" aria-label="Priority of issue ${i.id}">${['', ...PRIORITIES].map(p => `<option value="${p}" ${p === (i.priority || '') ? 'selected' : ''}>${p || 'None'}</option>`).join('')}</select>` : prioBadge(i)}</td>
       <td style="white-space:nowrap">${(S.admin || i.status !== 'Closed')
         ? `<select class="inl ssel b-${i.status.replace(/\s/g, '')}" data-id="${i.id}" aria-label="Status of issue ${i.id}">${statusChoices().map(st => `<option ${st === i.status ? 'selected' : ''}>${st}</option>`).join('')}</select>${i.came_back && RANK[i.status] === 1 ? ' <span class="badge b-cameback" title="Was fixed, then broke again">Came back</span>' : ''}`
@@ -681,12 +696,16 @@ async function renderIssue(id) {
   if (!i) { $('#main').innerHTML = '<div class="card">Issue not found. It may have been deleted.</div>'; return; }
   const events = await rows(sb.from('issue_events').select('*').eq('issue_id', id).order('at', { ascending: false }).order('id', { ascending: false }));
   const fixes = events.filter(e => e.kind === 'status' && / to Fixed$/.test(e.detail)).length;
+  const instr = events.filter(isInstr);   // newest first, like the history
   const closed = i.status === 'Closed';
   const lockedForMe = closed && !S.admin;
   $('#main').innerHTML = `<p><a href="#/issues">Back to ${esc(catLabel(listCat))}</a></p>
     <div class="row"><h2>#${i.id} ${esc(i.title)}</h2><span class="spacer"></span>
       ${S.admin ? `<a class="btn ghost" href="#/edit/${i.id}">Edit</a>${events.length <= 1 ? '<button class="btn danger" id="del">Delete</button>' : ''}` : ''}</div>
     <p class="sub">${prioBadge(i)} ${statusBadge(i)}${humanBadge(i)} &nbsp;Asked dev on ${fmtDay(i.date_asked)}. Fixed ${fixes} time${fixes === 1 ? '' : 's'}, came back ${i.times_came_back} time${i.times_came_back === 1 ? '' : 's'}.</p>
+    ${instr.length ? `<div class="card instr"><h3>Instructions from the SEO team</h3>
+      ${S.admin ? '<p class="hint muted">Your notes on this issue. Dev sees "New instructions" on it in their list until they open it.</p>' : ''}
+      <ul class="tl">${instr.map(e => `<li class="k-note"><div class="when">${fmtTs(e.at)}</div><div class="what">${esc(e.detail)}</div></li>`).join('')}</ul></div>` : ''}
     <div class="card"><dl class="grid2">
       <dt>${i.audit ? 'Fix for this item' : 'Description'}</dt><dd style="white-space:pre-wrap${/^\s*</.test(i.description) ? ';font:13px/1.5 Consolas,monospace' : ''}">${esc(i.description) || '<span class="muted">None</span>'}</dd>
       <dt>Pages</dt><dd>${i.pages.map(p => `<div><a href="${esc(p)}" target="_blank" rel="noopener">${esc(p)}</a></div>`).join('') || '<span class="muted">None</span>'}</dd>
@@ -722,6 +741,7 @@ async function renderIssue(id) {
       return `<li class="k-${e.kind} ${res}"><div class="when">${fmtTs(e.at)} · ${EVENT_LABEL[e.kind]} · <b>${esc(e.actor)}</b></div><div class="what">${esc(e.detail)}</div></li>`;
     }).join('')}</ul></div>`;
   const after = async msg => { toast(msg); await loadAll(); renderIssue(id); };
+  if (!S.admin) markSeen(id);   // dev has now seen the instructions on this issue
   listFiles(id).then(fs => {
     const box = $('#fileList'); if (!box) return;   // left the page meanwhile
     box.innerHTML = fs.length ? `<ul class="files">${fs.map(f => `<li><a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(fileLabel(f.name))}</a>
