@@ -162,6 +162,8 @@
   .tl li.k-came_back::before { background: var(--amber); } .tl li.k-came_back { border-color: var(--amber); }
   .tl li.k-status::before { background: var(--blue); } .tl li.k-note::before { background: var(--card); border: 2px solid var(--blue); width: 7px; height: 7px; }
   .tl li.fail::before { background: var(--bad); } .tl li.pass::before { background: var(--ok); }
+  .files { list-style: none; margin: 0; padding: 0; } .files li { padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; } .files li:last-child { border-bottom: 0; }
+  .files a { font-weight: 600; margin-right: 8px; }
   .tl .when { font-size: 13px; color: var(--muted); } .tl .what { white-space: pre-wrap; overflow-wrap: anywhere; }
   .form { display: grid; grid-template-columns: 170px 1fr; gap: 12px 14px; align-items: start; }
   .form label.l { padding-top: 8px; font-weight: 600; } .form input[type=text], .form select { width: 100%; max-width: 640px; }
@@ -261,6 +263,39 @@ function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.classNa
 async function rpc(fn, args) { const { data, error } = await sb.rpc(fn, args); if (error) throw new Error(error.message); return data; }
 async function rows(q) { const { data, error } = await q; if (error) throw new Error(error.message); return data; }
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
+
+// ---------- files on issues (private Storage bucket, one folder per issue; rules in update-15-files.sql) ----------
+const BUCKET = 'di-files', MAX_MB = 25;
+const fileLabel = n => n.replace(/^\d+-/, '');   // stored as <time>-<name>
+const fileSize = b => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+function checkFiles(files) {
+  const big = [...files].filter(f => f.size > MAX_MB * 1048576).map(f => f.name);
+  if (big.length) throw new Error(`Over ${MAX_MB} MB, not uploaded: ${big.join(', ')}`);
+}
+async function listFiles(id) {
+  const { data, error } = await sb.storage.from(BUCKET).list(String(id), { limit: 1000, sortBy: { column: 'created_at', order: 'desc' } });
+  if (error) throw new Error(error.message);
+  const list = data.filter(f => f.id);   // folders and placeholders have no id
+  if (!list.length) return [];
+  const { data: urls, error: e2 } = await sb.storage.from(BUCKET).createSignedUrls(list.map(f => `${id}/${f.name}`), 3600);
+  if (e2) throw new Error(e2.message);
+  return list.map((f, k) => ({ name: f.name, size: f.metadata?.size || 0, at: f.created_at, url: urls[k]?.signedUrl }));
+}
+// Uploads one by one and records the names in the history; stops at the first failure and says what got in.
+async function uploadFiles(id, files) {
+  checkFiles(files);
+  const done = [];
+  try {
+    for (const f of files) {
+      const safe = f.name.replace(/[^\w. ()\-]+/g, '_').slice(-120);
+      const { error } = await sb.storage.from(BUCKET).upload(`${id}/${Date.now()}-${safe}`, f, { contentType: f.type || undefined });
+      if (error) throw new Error(`${f.name}: ${error.message}`);
+      done.push(f.name);
+    }
+  } finally {
+    if (done.length) await rpc('add_note', { p_id: id, p_text: `Attached ${done.length === 1 ? 'file' : 'files'}: ${done.join(', ')}`, p_actor: me() });
+  }
+}
 
 // ---------- sites ----------
 // The websites this tracker covers (listed in check/checks.js). Every tab and issue belongs to one site, and the switch
@@ -663,6 +698,10 @@ async function renderIssue(id) {
       <dt>Last check</dt><dd>${i.last_check_result ? `<span class="badge b-${i.last_check_result}">${RESULT[i.last_check_result]}</span> ${fmtTs(i.last_check_at)}${i.last_check_detail ? `<pre>${esc(i.last_check_detail)}</pre>` : ''}` : '<span class="muted">Not checked yet</span>'}</dd>
     </dl></div>
     ${auditCard(i)}
+    <div class="card"><h3>Files</h3><div id="fileList"><span class="muted">Loading...</span></div>
+      ${lockedForMe ? '' : `<div class="row" style="margin-top:10px"><input type="file" id="fup" multiple aria-label="Choose files to upload">
+        <button class="btn" id="upBtn">Upload</button><span class="hint">Screenshots, documents, anything up to ${MAX_MB} MB each.</span></div>`}
+    </div>
     <div class="card"><h3>Update</h3>
       ${S.admin && !closed ? `<div class="row" style="margin-bottom:12px"><label for="asg1"><b>Assigned to</b></label>
         <select id="asg1">${[['', 'Not assigned (hidden from dev)'], [TEAM, 'Whole dev team'], ...[...new Set([...activeNames(), ...(i.assigned_to ? [i.assigned_to] : [])])].map(n => [n, n])]
@@ -683,6 +722,23 @@ async function renderIssue(id) {
       return `<li class="k-${e.kind} ${res}"><div class="when">${fmtTs(e.at)} · ${EVENT_LABEL[e.kind]} · <b>${esc(e.actor)}</b></div><div class="what">${esc(e.detail)}</div></li>`;
     }).join('')}</ul></div>`;
   const after = async msg => { toast(msg); await loadAll(); renderIssue(id); };
+  listFiles(id).then(fs => {
+    const box = $('#fileList'); if (!box) return;   // left the page meanwhile
+    box.innerHTML = fs.length ? `<ul class="files">${fs.map(f => `<li><a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(fileLabel(f.name))}</a>
+      <span class="muted">${fileSize(f.size)} · ${fmtTs(f.at)}</span>${S.admin ? ` <button type="button" class="btn ghost small" data-rm="${esc(f.name)}">Remove</button>` : ''}</li>`).join('')}</ul>`
+      : '<span class="muted">No files yet.</span>';
+    box.querySelectorAll('[data-rm]').forEach(b => (b.onclick = guard(async () => {
+      const n = b.dataset.rm; if (!confirm(`Remove ${fileLabel(n)}? It cannot be brought back.`)) return;
+      const { error } = await sb.storage.from(BUCKET).remove([`${id}/${n}`]); if (error) throw new Error(error.message);
+      await rpc('add_note', { p_id: id, p_text: `Removed file: ${fileLabel(n)}`, p_actor: me() }); await after('File removed');
+    })));
+  }).catch(e => { const box = $('#fileList'); if (box) box.innerHTML = `<span class="muted">Files could not load: ${esc(e.message)}</span>`; });
+  if ($('#upBtn')) $('#upBtn').onclick = guard(async () => {
+    const files = [...$('#fup').files]; if (!files.length) return toast('Choose a file first.', true);
+    $('#upBtn').disabled = true; $('#upBtn').textContent = 'Uploading...';
+    try { await uploadFiles(id, files); } finally { await loadAll(); renderIssue(id); }   // shows whatever got in, even after an error
+    toast(files.length === 1 ? 'File uploaded' : files.length + ' files uploaded');
+  });
   if (!lockedForMe) {
     $('#saveSt').onclick = guard(async () => { await rpc('set_status', { p_id: id, p_status: $('#st').value, p_actor: me() }); await after('Status saved'); });
     $('#addNote').onclick = guard(async () => {
@@ -746,6 +802,7 @@ function renderForm(id) {
       <label class="l" for="pri">Priority</label><select id="pri">${opt('', i?.priority || '', 'None')}${PRIORITIES.map(p => opt(p, i?.priority || '')).join('')}</select>
       <label class="l" for="asg">Assigned to</label><div><select id="asg">${opt('', asgNow, 'Not assigned (hidden from dev)')}${opt(TEAM, asgNow, 'Whole dev team')}${[...new Set([...activeNames(), ...(i?.assigned_to ? [i.assigned_to] : [])])].map(n => opt(n, asgNow)).join('')}</select>
         <p class="hint">Dev only sees issues that are assigned.</p></div>
+      ${i ? '' : `<label class="l" for="nfiles">Files</label><div><input type="file" id="nfiles" multiple><p class="hint">Optional. Screenshots, documents, up to ${MAX_MB} MB each. You can add more later on the issue page.</p></div>`}
       <label class="l" ${auto ? '' : 'for="ct"'}>Automatic check</label><div>
         ${auto ? `<p class="hint" style="margin-top:6px">Automatic. Every Monday the tracker checks whether "${esc(auto)}" is still on the live site. Nothing to set up.</p>`
           : `<select id="ct">${Object.entries(CHECKS).map(([k, v]) => opt(k, type, v)).join('')}</select>
@@ -797,7 +854,13 @@ function renderForm(id) {
     }
     const p = { title: $('#title').value.trim(), description: $('#desc').value.trim(), pages, date_asked: $('#asked').value, assigned: $('#asg').value !== '', assigned_to: $('#asg').value === TEAM ? '' : $('#asg').value, priority: $('#pri').value, category: $('#cat').value.trim(), site: S.site, check_type: ct, check_config: cfg };
     if (i) { await rpc('edit_issue', { p_id: i.id, p }); toast('Saved'); location.hash = '#/issue/' + i.id; }
-    else { const newId = await rpc('add_issue', { p }); toast('Issue added'); location.hash = '#/issue/' + newId; }
+    else {
+      const files = [...$('#nfiles').files]; checkFiles(files);   // too big: stop before the issue is made
+      const newId = await rpc('add_issue', { p });
+      try { if (files.length) await uploadFiles(newId, files); toast('Issue added'); }
+      catch (e) { toast('Issue added, but a file did not upload: ' + e.message, true); }
+      location.hash = '#/issue/' + newId;
+    }
   });
 }
 
