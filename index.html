@@ -139,8 +139,12 @@
   .b-Fixed { color: var(--ok); background: var(--ok-bg); } .b-Closed { color: var(--muted); background: transparent; border: 1px solid var(--line); }
   .b-human { color: var(--text); background: transparent; border: 1px dashed var(--muted); font-size: 12px; margin-left: 6px; vertical-align: 1px; }
   .b-cameback { color: var(--amber-text); background: var(--amber-bg); border: 1px solid var(--amber); }
-  .b-note { color: var(--blue); background: var(--blue-tint); border: 1px solid var(--blue); font-size: 12px; margin-left: 6px; vertical-align: 1px; } .b-note.new { color: #fff; background: var(--blue); }
-  .card.instr { border-left: 5px solid var(--blue); } .card.instr .tl { margin-top: 8px; }
+  .b-note { display: inline-flex; align-items: center; gap: 5px; color: #fff; background: #DC2626; font-size: 12px; margin-left: 6px; vertical-align: 1px; }   /* brighter than the Critical tag */
+  .b-note svg { width: 13px; height: 13px; flex: none; }
+  .b-note.new { animation: notePulse 1.8s ease-out infinite; }
+  @keyframes notePulse { 0% { box-shadow: 0 0 0 0 rgba(220,38,38,.6); } 70%, 100% { box-shadow: 0 0 0 8px rgba(220,38,38,0); } }
+  tr.ni td:first-child { box-shadow: inset 4px 0 0 #DC2626; }
+  .card.instr { border-left: 5px solid #DC2626; } .card.instr .tl { margin-top: 8px; }
   .b-pass { color: var(--ok); background: var(--ok-bg); } .b-fail { color: var(--bad); background: var(--bad-bg); } .b-error { color: var(--muted); background: var(--grey-bg); }
   .p-Critical { color: #fff; background: var(--crit); } .p-High { color: #fff; background: var(--blue); }
   .p-Medium { color: var(--ip); background: var(--blue-tint); } .p-Low { color: var(--muted); background: var(--grey-bg); }
@@ -195,7 +199,7 @@
   tr.flash td { animation: flash 1.6s ease; }
   .theming, .theming * { transition: background-color .4s ease, color .4s ease, border-color .4s ease !important; }
   @media (prefers-reduced-motion: reduce) {
-    .anim > *, .anim .prog .bar i, tr.flash td { animation: none; }
+    .anim > *, .anim .prog .bar i, tr.flash td, .b-note.new { animation: none; }
     .shell, .navind, .toast, .theming, .theming * { transition: none !important; }
   }
 
@@ -358,10 +362,12 @@ function progressBar(is) {
 const isInstr = e => e.kind === 'note' && e.actor === 'Owner' && !/^Removed file:/.test(e.detail);
 const seenMap = () => { try { return JSON.parse(store.get('dit_seen') || '{}'); } catch { return {}; } };
 function markSeen(id) { const m = seenMap(); if (S.instr[id] && m[id] !== S.instr[id]) { m[id] = S.instr[id]; store.set('dit_seen', JSON.stringify(m)); } }
+const newInstr = i => !S.admin && !!S.instr[i.id] && (seenMap()[i.id] || '') < S.instr[i.id];
+const NOTE_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 2.5h7l3 3v8H3z"/><path d="M5.5 8h5M5.5 10.8h3.5"/></svg>';
 function noteBadge(i) {
-  const last = S.instr[i.id]; if (!last) return '';
-  const fresh = !S.admin && (seenMap()[i.id] || '') < last;
-  return ` <span class="badge b-note${fresh ? ' new' : ''}" title="${fresh ? 'The SEO team added a note you have not opened yet' : 'The SEO team left notes or instructions on this issue'}">${fresh ? 'New instructions' : 'Instructions'}</span>`;
+  if (!S.instr[i.id]) return '';
+  const fresh = newInstr(i);
+  return ` <span class="badge b-note${fresh ? ' new' : ''}" title="${fresh ? 'The SEO team added a note you have not opened yet' : 'The SEO team left notes or instructions on this issue'}">${NOTE_ICON}${fresh ? 'New instructions' : 'Instructions'}</span>`;
 }
 const resultBadge = i => i.last_check_result ? `<span class="badge b-${i.last_check_result}">${RESULT[i.last_check_result]}</span> <span class="muted">${fmtDay(localDay(i.last_check_at))}</span>` : '<span class="muted">Not checked yet</span>';
 
@@ -649,7 +655,7 @@ function renderList() {
       <select id="fpri" aria-label="Priority"><option value="">Any priority</option>${PRIORITIES.map(p => `<option ${p === listPri ? 'selected' : ''}>${p}</option>`).join('')}</select>
       <span class="muted">${shown.length} shown</span></div>
     <div class="tablewrap"><table><thead><tr><th>#</th><th>Issue</th><th>Priority</th><th>Status</th><th>Asked dev</th><th>Came back</th><th>Last fixed</th><th>Last check</th><th>Assigned</th></tr></thead>
-    <tbody>${shown.map(i => `<tr data-id="${i.id}" class="${i.came_back && RANK[i.status] === 1 ? 'cb' : ''}">
+    <tbody>${shown.map(i => `<tr data-id="${i.id}" class="${i.came_back && RANK[i.status] === 1 ? 'cb' : newInstr(i) ? 'ni' : ''}">
       <td class="n">${i.id}</td><td><a href="#/issue/${i.id}">${esc(i.title)}</a>${humanBadge(i)}${noteBadge(i)}${i.pages[0] ? `<div class="muted" style="font-size:13px">${esc(i.pages[0])}${i.pages.length > 1 ? ` and ${i.pages.length - 1} more` : ''}</div>` : ''}</td>
       <td>${S.admin ? `<select class="inl psel p-${i.priority || 'none'}" data-id="${i.id}" aria-label="Priority of issue ${i.id}">${['', ...PRIORITIES].map(p => `<option value="${p}" ${p === (i.priority || '') ? 'selected' : ''}>${p || 'None'}</option>`).join('')}</select>` : prioBadge(i)}</td>
       <td style="white-space:nowrap">${(S.admin || i.status !== 'Closed')
