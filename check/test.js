@@ -31,6 +31,8 @@ const pages = {
   '/dup-head': '<html><head><title>A</title><title>B</title><link rel="canonical" href="/dup-head"><link rel="canonical" href="/dup-head"><meta name="robots" content="index"><meta name="robots" content="noindex"></head><body></body></html>',
   '/canon-other': '<html><head><link rel="canonical" href="/a"></head><body></body></html>',
   '/canon-self': '<html><head><link rel="canonical" href="/canon-self/"></head><body></body></html>',
+  '/c/2/': '<html><head><link rel="canonical" href="/c/2/"></head><body>older posts</body></html>',
+  '/doctors-1/': '<html><head><link rel="canonical" href="/doctors-1/"></head><body>x</body></html>',
   '/dated': '<html><head><title>2025 Trends to Optimize</title><meta name="description" content="We streamline things"></head><body><h1>Trends</h1><p>Seamless work</p></body></html>',
   '/this-year': `<html><head><title>${new Date().getFullYear()} Trends</title></head><body><h1>Trends</h1></body></html>`,
   '/head-only': '<html><head><title>Plain</title><title>Optimize it</title></head><body><h1>Plain</h1></body></html>',
@@ -210,6 +212,11 @@ function handler(req, res) {
   assert.strictEqual(await audit('Sitemap lists a noindex page', '/b'), 'pass', 'not listed');
   assert.strictEqual(await audit('Sitemap lists a draft, test, thank you or attachment page', '/draft'), 'fail');
   assert.strictEqual(await audit('Indexable page missing from the sitemap', '/draft'), 'pass', 'a child of the WordPress sitemap index counts');
+  assert.strictEqual(await audit('Indexable page missing from the sitemap', '/canon-other'), 'pass', 'its canonical /a is listed');
+  assert.strictEqual(await audit('Indexable page missing from the sitemap', '/canon-self'), 'fail', 'canonical /canon-self/ is not listed either');
+  assert.strictEqual(await audit('Indexable page missing from the sitemap', '/b'), 'fail', 'no canonical, not listed');
+  assert.strictEqual(await audit('Indexable page missing from the sitemap', '/c/2/'), 'pass', 'page 2 of a list is not expected in a sitemap');
+  assert.strictEqual(await audit('Indexable page missing from the sitemap', '/doctors-1/'), 'fail', 'a name ending in a number is not a list page');
   const staticMap = 'Static sitemap file is out of date and competes with the WordPress sitemap';
   assert.strictEqual(await audit(staticMap, '/sitemap.xml'), 'fail'); assert.strictEqual(await audit(staticMap, '/moved'), 'pass');
   const draft = p => audit('Draft, test, thank you or attachment page is public and indexable', p);

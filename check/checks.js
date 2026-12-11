@@ -275,6 +275,22 @@ const inSitemap = test => async (ctx, f) => {
   return test(per.reduce((a, b) => a + b, 0), ctx, f, per.filter(Boolean).length);   // times listed, sitemap files listing it
 };
 const listed = (n, u) => `${u} is listed ${n === 0 ? 'not at all' : plural(n, 'time')} in the sitemap`;
+// Missing from the sitemap is fixed when the page is listed, or the address it hands over to (its redirect target or
+// its one canonical) is listed: /x with canonical /x/ is covered by /x/ in the sitemap. Exact addresses only, so a
+// sitemap listing a slash variant that redirects is still caught by its own "lists a URL that redirects" row.
+const missingFromSitemap = inSitemap(async (n, { u, origin }, f) => {
+  if (n) return res(false, listed(n, u));
+  const { page, outcome } = await loadPage(u, f);
+  if (outcome) return outcome.result === 'error' ? outcome : res(true, listed(0, u));
+  const cs = canonicals(page.body).map(c => { try { return new URL(c.trim(), page.url).href; } catch { return null; } });
+  const to = [...new Set([page.url, ...(cs.length === 1 && cs[0] ? cs : [])])].filter(x => x !== u);
+  const files = await sitemapFiles(origin, f);
+  const hit = to.find(x => files.some(fl => fl.locs.includes(x)));
+  // Numbered list pages (/blog/2/, /category/x/page/3/) are never in a WordPress sitemap and need not be (decided 11 Dec 2026).
+  if (!hit && /\/(?:page\/)?\d+\/?$/.test(new URL(u).pathname)) return res(false, `${u} is page 2 or later of a list; sitemaps do not list those, the posts on it are listed instead`);
+  return res(!hit, hit ? `${u} is not listed itself, but it hands over to ${hit} (${hit === page.url ? 'redirect' : 'canonical'}), which is listed in the sitemap`
+    : `${listed(0, u)}${to.length ? `, nor is ${to.join(' or ')}` : ''}`);
+});
 const listedAnd = statusTest => inSitemap(async (n, { u }, f) => {
   if (!n) return res(false, listed(0, u));
   let r; try { r = await f(u); } catch (e) { return err(`Could not load ${u} (${e.cause?.code || e.name})`); }
@@ -393,7 +409,7 @@ const AUTO = {
   'Broken script': (ctx, f) => AUTO['Broken image or file'](ctx, f),
   'Broken internal link': (ctx, f) => AUTO['Broken image or file'](ctx, f),
   'Third-party request fails': (ctx, f) => AUTO['Broken image or file'](ctx, f),
-  'Linked live page missing from the sitemap': inSitemap((n, { u }) => res(n === 0, listed(n, u))),
+  'Linked live page missing from the sitemap': missingFromSitemap,
   'Listed twice in the sitemap': inSitemap((n, { u }) => res(n > 1, listed(n, u))),
   'PDF listed in the HTML sitemap': inSitemap((n, { u }) => res(n > 0, listed(n, u))),
   'Sitemap lists a URL that redirects': listedAnd(s => s >= 300 && s < 400),
